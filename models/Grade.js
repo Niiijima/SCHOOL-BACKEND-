@@ -3,6 +3,13 @@ const mongoose = require('mongoose');
 
 const gradeSchema = new mongoose.Schema(
     {
+        branch: {
+            type: String,
+            required: true,
+            enum: ['branch1', 'branch2'],
+            index: true,
+        },
+
         student: {
             type: mongoose.Schema.Types.ObjectId,
             ref: 'Student',
@@ -26,10 +33,7 @@ const gradeSchema = new mongoose.Schema(
             required: true,
         },
 
-        // ==========================================
-        // CONTINUOUS ASSESSMENT — NEW STRUCTURE
-        // ==========================================
-
+        // CONTINUOUS ASSESSMENT
         test1: {
             type: Number,
             default: null,
@@ -58,11 +62,7 @@ const gradeSchema = new mongoose.Schema(
             max: 5,
         },
 
-        // ==========================================
         // LEGACY CA FIELDS
-        // Keep these for old records and compatibility
-        // ==========================================
-
         test3: {
             type: Number,
             default: 0,
@@ -77,10 +77,7 @@ const gradeSchema = new mongoose.Schema(
             max: 10,
         },
 
-        // ==========================================
         // EXAMINATION
-        // ==========================================
-
         exam: {
             type: Number,
             default: null,
@@ -88,10 +85,7 @@ const gradeSchema = new mongoose.Schema(
             max: 60,
         },
 
-        // ==========================================
         // SUBMISSION STATUS
-        // ==========================================
-
         caSubmitted: {
             type: Boolean,
             default: false,
@@ -102,11 +96,7 @@ const gradeSchema = new mongoose.Schema(
             default: false,
         },
 
-        // ==========================================
         // CALCULATED RESULT
-        // These remain empty until CA and Exam exist
-        // ==========================================
-
         totalScore: {
             type: Number,
             default: null,
@@ -151,9 +141,10 @@ const gradeSchema = new mongoose.Schema(
     }
 );
 
-// One record per student, subject, term and academic year.
+// One record per student, subject, term, academic year and branch.
 gradeSchema.index(
     {
+        branch: 1,
         student: 1,
         subject: 1,
         term: 1,

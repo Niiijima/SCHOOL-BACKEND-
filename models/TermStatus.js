@@ -1,39 +1,29 @@
-
 const mongoose = require('mongoose');
 
-const termStatusSchema = new mongoose.Schema({
-    academicYear: {
-        type: String,
-        required: true
+const termStatusSchema = new mongoose.Schema(
+  {
+    branch: {
+      type: String,
+      required: true,
+      enum: ['branch1', 'branch2'],
+      index: true,
     },
-
+    academicYear: { type: String, required: true, trim: true },
     currentTerm: {
-        type: String,
-        required: true,
-        enum: ['First Term', 'Second Term', 'Third Term']
+      type: String,
+      required: true,
+      enum: ['First Term', 'Second Term', 'Third Term'],
     },
-
-    isLocked: {
-        type: Boolean,
-        default: false
-    },
-
-    isPublished: {
-        type: Boolean,
-        default: false
-    },
-
-    nextTermBegins: {
-        type: String,
-        default: ''
-    }
-}, {
-    timestamps: true
-});
+    isPublished: { type: Boolean, default: false },
+    isLocked: { type: Boolean, default: false },
+    nextTermBegins: { type: String, default: '' },
+  },
+  { timestamps: true }
+);
 
 termStatusSchema.index(
-    { academicYear: 1, currentTerm: 1 },
-    { unique: true }
+  { branch: 1, academicYear: 1, currentTerm: 1 },
+  { unique: true, name: 'branch_year_term_unique' }
 );
 
 module.exports = mongoose.model('TermStatus', termStatusSchema);

@@ -1,7 +1,14 @@
+
 const mongoose = require('mongoose');
 
 const resultLockSchema = new mongoose.Schema(
   {
+    branch: {
+      type: String,
+      required: true,
+      enum: ['branch1', 'branch2'],
+      index: true,
+    },
     student: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Student',
@@ -35,9 +42,9 @@ const resultLockSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// One lock record per student + year + term
+// One lock record per student + branch + year + term
 resultLockSchema.index(
-  { student: 1, academicYear: 1, term: 1 },
+  { branch: 1, student: 1, academicYear: 1, term: 1 },
   { unique: true }
 );
 

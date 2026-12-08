@@ -3,64 +3,72 @@ const router = express.Router();
 const subjectController = require('../controllers/subjectController');
 const { protect, restrictTo } = require('../middleware/auth');
 
-// All subject routes require authentication.
+// All subject routes require authentication
 router.use(protect);
 
-// Get all subjects.
+// ---------- List / create ----------
 router.get(
-    '/',
-    restrictTo('admin', 'teacher'),
-    subjectController.getAllSubjects
+  '/',
+  restrictTo('admin', 'teacher'),
+  subjectController.getAllSubjects
 );
 
-// Create one subject.
 router.post(
-    '/',
-    restrictTo('admin'),
-    subjectController.createSubject
+  '/',
+  restrictTo('admin'),
+  subjectController.createSubject
 );
 
-// Alternative subject creation endpoint.
 router.post(
-    '/create',
-    restrictTo('admin'),
-    subjectController.createSubject
+  '/create',
+  restrictTo('admin'),
+  subjectController.createSubject
 );
 
-// Create multiple subjects.
 router.post(
-    '/bulk',
-    restrictTo('admin'),
-    subjectController.createSubjectBulk
+  '/bulk',
+  restrictTo('admin'),
+  subjectController.createSubjectBulk
 );
 
-// Update an existing subject's class and department assignments.
+// ---------- Enroll ----------
+router.post(
+  '/enroll',
+  restrictTo('admin', 'teacher'),
+  subjectController.enrollStudent
+);
+
+// ---------- Bulk delete (BEFORE /:subjectId) ----------
+router.post(
+  '/delete-bulk',
+  restrictTo('admin'),
+  subjectController.deleteSubjectsBulk
+);
+
+// ---------- By id ----------
 router.patch(
-    '/:subjectId/assignments',
-    restrictTo('admin'),
-    subjectController.updateSubjectAssignments
-);
-
-// Enroll a student in a subject.
-router.post(
-    '/enroll',
-    restrictTo('admin', 'teacher'),
-    subjectController.enrollStudent
+  '/:subjectId/assignments',
+  restrictTo('admin'),
+  subjectController.updateSubjectAssignments
 );
 
 router.get(
-    '/:subjectId/eligible-students',
-    protect,
-    restrictTo('admin'),
-    subjectController.getSubjectEligibleStudents
+  '/:subjectId/eligible-students',
+  restrictTo('admin'),
+  subjectController.getSubjectEligibleStudents
 );
 
 router.patch(
-    '/:subjectId/students/:studentId/exclusion',
-    protect,
-    restrictTo('admin'),
-    subjectController.updateStudentSubjectExclusion
+  '/:subjectId/students/:studentId/exclusion',
+  restrictTo('admin'),
+  subjectController.updateStudentSubjectExclusion
 );
 
+// Delete one subject
+router.delete(
+  '/:subjectId',
+  restrictTo('admin'),
+  subjectController.deleteSubject
+);
 
 module.exports = router;
