@@ -1,5 +1,4 @@
 
-
 const Student = require('../models/Student');
 const User = require('../models/User');
 const Counter = require('../models/Counter');
@@ -11,9 +10,23 @@ const cloudinary = require('cloudinary').v2;
 
 const {
     validateClassAndDepartment,
-    formatClassDisplay,
     requiresDepartment
 } = require('../utils/allowedClasses');
+
+const VALID_BRANCHES = ['branch1', 'branch2'];
+
+const getRequestBranch = (req, res) => {
+    const branch = req.user?.branch;
+
+    if (!VALID_BRANCHES.includes(branch)) {
+        res.status(403).json({
+            message: 'Your account does not have a valid branch assigned.'
+        });
+        return null;
+    }
+
+    return branch;
+};
 
 const normalizeName = (value) => {
     return String(value || '').trim().replace(/\s+/g, ' ');
@@ -28,11 +41,25 @@ const isDuplicateError = (error) => error.code === 11000;
 
 // ====================== ADMISSION NUMBER GENERATOR ======================
 
-const generateAdmissionNumber = async () => {
-    const counterId = 'studentAdmissionNumber';
+const generateAdmissionNumber = async (branch) => {
+    if (!VALID_BRANCHES.includes(branch)) {
+        throw new Error('Invalid branch for admission number generation');
+    }
 
-    // Initialise the counter using existing admission numbers
-    // if this is the first time the generator is being used.
+    const isBranchTwo = branch === 'branch2';
+
+    // Branch 1 keeps its existing admission number format.
+    // Branch 2 uses a separate prefix and counter.
+    const counterId = isBranchTwo
+        ? 'studentAdmissionNumber_branch2'
+        : 'studentAdmissionNumber';
+
+    const admissionPrefix = isBranchTwo ? 'SCH2' : 'SCH';
+
+    const admissionRegex = isBranchTwo
+        ? /^SCH2\/\d{4}\/\d+$/
+        : /^SCH\/\d{4}\/\d+$/;
+
     const counterExists = await Counter.exists({
         _id: counterId
     });
@@ -41,8 +68,9 @@ const generateAdmissionNumber = async () => {
         const existingNumbers = await Student.aggregate([
             {
                 $match: {
+                    branch,
                     admissionNumber: {
-                        $regex: /^SCH\/\d{4}\/\d+$/
+                        $regex: admissionRegex
                     }
                 }
             },
@@ -84,14 +112,12 @@ const generateAdmissionNumber = async () => {
                 seq: startingSequence
             });
         } catch (error) {
-            // Another registration may have created the counter first.
             if (error.code !== 11000) {
                 throw error;
             }
         }
     }
 
-    // Atomic increment prevents duplicate numbers during simultaneous registrations.
     const counter = await Counter.findOneAndUpdate(
         { _id: counterId },
         { $inc: { seq: 1 } },
@@ -104,7 +130,7 @@ const generateAdmissionNumber = async () => {
 
     const admissionYear = new Date().getFullYear();
 
-    return `SCH/${admissionYear}/${String(counter.seq).padStart(4, '0')}`;
+    return `${admissionPrefix}/${admissionYear}/${String(counter.seq).padStart(4, '0')}`;
 };
 
 
@@ -120,8 +146,24 @@ exports.loginStudent = async (req, res) => {
             });
         }
 
+        const cleanAdmissionNumber = String(admissionNumber).trim();
+
+        // The admission number determines the branch.
+        let branch;
+
+        if (/^SCH2\//i.test(cleanAdmissionNumber)) {
+            branch = 'branch2';
+        } else if (/^SCH(\/|[0-9])/i.test(cleanAdmissionNumber)) {
+            branch = 'branch1';
+        } else {
+            return res.status(401).json({
+                message: 'Invalid credentials'
+            });
+        }
+
         const student = await Student.findOne({
-            admissionNumber: String(admissionNumber).trim()
+            admissionNumber: cleanAdmissionNumber,
+            branch
         });
 
         if (!student) {
@@ -130,7 +172,11 @@ exports.loginStudent = async (req, res) => {
             });
         }
 
-        const user = await User.findById(student.user).select('+password');
+        const user = await User.findOne({
+            _id: student.user,
+            branch,
+            role: 'student'
+        }).select('+password');
 
         if (!user || user.isActive === false) {
             return res.status(401).json({
@@ -156,6 +202,7 @@ exports.loginStudent = async (req, res) => {
             {
                 id: user._id,
                 role: user.role,
+                branch,
                 studentProfile: student._id
             },
             process.env.JWT_SECRET,
@@ -194,6 +241,10 @@ exports.registerStudent = async (req, res) => {
     let createdUser = null;
 
     try {
+        const branch = getRequestBranch(req, res);
+
+        if (!branch) return;
+
         const {
             firstName,
             surname,
@@ -247,6 +298,7 @@ exports.registerStudent = async (req, res) => {
             });
         }
 
+        // Email remains globally unique across both branches.
         const existingUser = await User.findOne({
             email: cleanEmail
         });
@@ -257,28 +309,25 @@ exports.registerStudent = async (req, res) => {
             });
         }
 
-        // Generate the admission number automatically.
-        const cleanAdmissionNumber = await generateAdmissionNumber();
+        const cleanAdmissionNumber = await generateAdmissionNumber(branch);
 
-        // The student's surname remains their initial password.
-        // User.js automatically hashes it before saving.
         const initialPassword = cleanSurname.toLowerCase();
 
-        // Create the user account first.
         createdUser = await User.create({
             name: `${cleanFirstName} ${cleanSurname}`,
             email: cleanEmail,
             password: initialPassword,
             role: 'student',
+            branch,
             isActive: true
         });
 
-        // Create the student profile and link it to the user.
         const student = await Student.create({
             user: createdUser._id,
             firstName: cleanFirstName,
             surname: cleanSurname,
             admissionNumber: cleanAdmissionNumber,
+            branch,
             currentClass: classCheck.class,
             department: classCheck.department || undefined,
             gender,
@@ -290,7 +339,6 @@ exports.registerStudent = async (req, res) => {
             profileImage: req.file ? req.file.path : ''
         });
 
-        // Link the student profile back to the user.
         createdUser.studentProfile = student._id;
         await createdUser.save();
 
@@ -315,7 +363,6 @@ exports.registerStudent = async (req, res) => {
     } catch (error) {
         console.error('Student registration error:', error);
 
-        // Prevent orphaned user accounts if student creation fails.
         if (createdUser) {
             try {
                 await User.findByIdAndDelete(createdUser._id);
@@ -345,8 +392,16 @@ exports.registerStudent = async (req, res) => {
 
 exports.getAllStudents = async (req, res) => {
     try {
-        const students = await Student.find()
-            .populate('user', 'name email role isActive')
+        const branch = getRequestBranch(req, res);
+
+        if (!branch) return;
+
+        const students = await Student.find({ branch })
+            .populate({
+                path: 'user',
+                select: 'name email role isActive',
+                match: { branch }
+            })
             .sort({ createdAt: -1 });
 
         return res.status(200).json({
@@ -369,8 +424,18 @@ exports.getAllStudents = async (req, res) => {
 
 exports.getStudentById = async (req, res) => {
     try {
-        const student = await Student.findById(req.params.id)
-            .populate('user', 'email role isActive');
+        const branch = getRequestBranch(req, res);
+
+        if (!branch) return;
+
+        const student = await Student.findOne({
+            _id: req.params.id,
+            branch
+        }).populate({
+            path: 'user',
+            select: 'email role isActive',
+            match: { branch }
+        });
 
         if (!student) {
             return res.status(404).json({
@@ -393,7 +458,14 @@ exports.getStudentById = async (req, res) => {
 
 exports.updateStudent = async (req, res) => {
     try {
-        const student = await Student.findById(req.params.id);
+        const branch = getRequestBranch(req, res);
+
+        if (!branch) return;
+
+        const student = await Student.findOne({
+            _id: req.params.id,
+            branch
+        });
 
         if (!student) {
             return res.status(404).json({
@@ -415,7 +487,6 @@ exports.updateStudent = async (req, res) => {
             phone
         } = req.body;
 
-        // Validate class and department if either is being changed.
         if (currentClass !== undefined || department !== undefined) {
             const newClass =
                 currentClass !== undefined
@@ -512,8 +583,10 @@ exports.updateStudent = async (req, res) => {
 
         await student.save();
 
-        // Keep the linked User account name synchronized.
-        const user = await User.findById(student.user);
+        const user = await User.findOne({
+            _id: student.user,
+            branch
+        });
 
         if (user) {
             user.name = `${student.firstName} ${student.surname}`;
@@ -540,7 +613,14 @@ exports.updateStudent = async (req, res) => {
 
 exports.deleteStudent = async (req, res) => {
     try {
-        const student = await Student.findById(req.params.id);
+        const branch = getRequestBranch(req, res);
+
+        if (!branch) return;
+
+        const student = await Student.findOne({
+            _id: req.params.id,
+            branch
+        });
 
         if (!student) {
             return res.status(404).json({
@@ -548,7 +628,6 @@ exports.deleteStudent = async (req, res) => {
             });
         }
 
-        // Delete the Cloudinary image if one exists.
         if (student.profileImage) {
             try {
                 const urlParts = student.profileImage.split('/');
@@ -568,10 +647,16 @@ exports.deleteStudent = async (req, res) => {
 
         const userId = student.user;
 
-        await Student.findByIdAndDelete(student._id);
+        await Student.deleteOne({
+            _id: student._id,
+            branch
+        });
 
         if (userId) {
-            await User.findByIdAndDelete(userId);
+            await User.deleteOne({
+                _id: userId,
+                branch
+            });
         }
 
         return res.status(200).json({
@@ -591,6 +676,10 @@ exports.deleteStudent = async (req, res) => {
 
 exports.promoteStudent = async (req, res) => {
     try {
+        const branch = getRequestBranch(req, res);
+
+        if (!branch) return;
+
         const {
             admissionNumber,
             newClass,
@@ -616,6 +705,7 @@ exports.promoteStudent = async (req, res) => {
         }
 
         const termStatus = await TermStatus.findOne({
+            branch,
             academicYear,
             currentTerm: 'Third Term'
         });
@@ -627,7 +717,8 @@ exports.promoteStudent = async (req, res) => {
         }
 
         const student = await Student.findOne({
-            admissionNumber: String(admissionNumber).trim()
+            admissionNumber: String(admissionNumber).trim(),
+            branch
         });
 
         if (!student) {
@@ -690,6 +781,10 @@ exports.promoteStudent = async (req, res) => {
 
 exports.bulkPromoteStudents = async (req, res) => {
     try {
+        const branch = getRequestBranch(req, res);
+
+        if (!branch) return;
+
         const {
             academicYear,
             fromClass,
@@ -737,6 +832,7 @@ exports.bulkPromoteStudents = async (req, res) => {
         }
 
         const termStatus = await TermStatus.findOne({
+            branch,
             academicYear,
             currentTerm: 'Third Term'
         });
@@ -748,6 +844,7 @@ exports.bulkPromoteStudents = async (req, res) => {
         }
 
         const sourceFilter = {
+            branch,
             currentClass: sourceCheck.class,
             status: 'active'
         };
@@ -808,6 +905,10 @@ exports.bulkPromoteStudents = async (req, res) => {
 
 exports.getMyProfile = async (req, res) => {
     try {
+        const branch = getRequestBranch(req, res);
+
+        if (!branch) return;
+
         let studentId;
 
         if (req.user.role === 'student') {
@@ -843,8 +944,14 @@ exports.getMyProfile = async (req, res) => {
             });
         }
 
-        const student = await Student.findById(studentId)
-            .populate('user', 'email role');
+        const student = await Student.findOne({
+            _id: studentId,
+            branch
+        }).populate({
+            path: 'user',
+            select: 'email role',
+            match: { branch }
+        });
 
         if (!student) {
             return res.status(404).json({
@@ -858,9 +965,10 @@ exports.getMyProfile = async (req, res) => {
 
         const academicYear =
             req.query.academicYear ||
-            await getCurrentAcademicYear();
+            await getCurrentAcademicYear(branch);
 
         const grades = await Grade.find({
+            branch,
             student: studentId,
             academicYear
         });
@@ -875,6 +983,7 @@ exports.getMyProfile = async (req, res) => {
 
         for (const termName of termNames) {
             const published = await TermStatus.findOne({
+                branch,
                 academicYear,
                 currentTerm: termName,
                 isLocked: true

@@ -98,6 +98,15 @@ router.get(
 );
 
 // ---------- Reads ----------
+// ---------- Admin Class Performance Metrics ----------
+
+router.get(
+  '/admin/class-performance-metrics',
+  protect,
+  restrictTo('admin'),
+  gradeController.getClassPerformanceMetrics
+);
+
 
 router.get(
   '/student/:studentId/academic-profile',

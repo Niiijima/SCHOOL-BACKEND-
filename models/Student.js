@@ -22,6 +22,14 @@ const studentSchema = new mongoose.Schema(
       ],
     },
 
+    // Identifies which school branch owns this student.
+    branch: {
+      type: String,
+      required: [true, "Student branch is required."],
+      enum: ["branch1", "branch2"],
+      index: true,
+    },
+
     firstName: {
       type: String,
       required: [true, "Please provide the student's first name"],
@@ -37,7 +45,6 @@ const studentSchema = new mongoose.Schema(
     admissionNumber: {
       type: String,
       required: [true, "Please provide an admission number"],
-      unique: true,
       trim: true,
     },
 
@@ -73,9 +80,7 @@ const studentSchema = new mongoose.Schema(
       required: [true, "Please provide the student's gender"],
     },
 
-    dateOfBirth: {
-      type: Date,
-    },
+    dateOfBirth: Date,
 
     address: {
       type: String,
@@ -115,7 +120,7 @@ const studentSchema = new mongoose.Schema(
   }
 );
 
-// Keep a full-name virtual for existing code that reads student.name.
+// Keep a full-name virtual for existing code.
 studentSchema.virtual("name").get(function () {
   return `${this.firstName || ""} ${this.surname || ""}`.trim();
 });
@@ -134,5 +139,12 @@ studentSchema.pre("validate", function () {
     this.department = undefined;
   }
 });
+
+// Admission numbers must be unique within each branch,
+// not globally across both branches.
+studentSchema.index(
+  { branch: 1, admissionNumber: 1 },
+  { unique: true }
+);
 
 module.exports = mongoose.model("Student", studentSchema);

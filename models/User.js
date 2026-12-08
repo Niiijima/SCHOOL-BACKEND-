@@ -1,3 +1,4 @@
+
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 
@@ -25,25 +26,31 @@ const userSchema = new mongoose.Schema({
         enum: ['admin', 'teacher', 'student'],
         default: 'student'
     },
+    branch: {
+        type: String,
+        required: [true, 'Please provide a branch'],
+        enum: ['branch1', 'branch2'],
+        index: true
+    },
     isActive: {
         type: Boolean,
         default: true
     },
-    studentProfile: { 
-        type: mongoose.Schema.Types.ObjectId, 
-        ref: 'Student' 
+    studentProfile: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Student'
     }
 }, {
     timestamps: true
 });
 
-// Fixed middleware (no next parameter)
+// Password hashing
 userSchema.pre('save', async function() {
     if (!this.isModified('password')) return;
     this.password = await bcrypt.hash(this.password, 12);
 });
 
-// Method: Verify password
+// Verify password
 userSchema.methods.correctPassword = async function(candidatePassword, userPassword) {
     return await bcrypt.compare(candidatePassword, userPassword);
 };

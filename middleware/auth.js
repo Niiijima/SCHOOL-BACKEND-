@@ -6,6 +6,8 @@ const Admin = require('../models/adminModel');
 const User = require('../models/User');
 const Student = require('../models/Student');
 
+const VALID_BRANCHES = ['branch1', 'branch2'];
+
 // ====================== PROTECT ======================
 
 exports.protect = async (req, res, next) => {
@@ -43,11 +45,24 @@ exports.protect = async (req, res, next) => {
         let currentUser = await Admin.findById(decoded.id).select('-password');
 
         if (currentUser) {
+            if (currentUser.isActive === false) {
+                return res.status(401).json({
+                    message: 'This admin account has been deactivated.'
+                });
+            }
+
+            if (!VALID_BRANCHES.includes(currentUser.branch)) {
+                return res.status(403).json({
+                    message: 'This admin account has not been assigned to a valid school branch.'
+                });
+            }
+
             req.user = {
                 id: currentUser._id.toString(),
                 role: currentUser.role || 'admin',
                 name: currentUser.name,
-                email: currentUser.email
+                email: currentUser.email,
+                branch: currentUser.branch
             };
 
             return next();
@@ -68,31 +83,45 @@ exports.protect = async (req, res, next) => {
             });
         }
 
+        if (!VALID_BRANCHES.includes(currentUser.branch)) {
+            return res.status(403).json({
+                message: 'This account has not been assigned to a valid school branch.'
+            });
+        }
+
         const dbRole = currentUser.role;
 
         req.user = {
             id: currentUser._id.toString(),
             role: dbRole,
             name: currentUser.name,
-            email: currentUser.email
+            email: currentUser.email,
+            branch: currentUser.branch
         };
 
         // 3. Attach student profile where applicable
         if (dbRole === 'student') {
             const student = await Student.findOne({
-                user: currentUser._id
+                user: currentUser._id,
+                branch: currentUser.branch
             });
 
-            if (student) {
-                req.user.studentProfile = student._id.toString();
+            if (!student) {
+                return res.status(403).json({
+                    message: 'No student profile exists for this account in its assigned branch.'
+                });
             }
+
+            req.user.studentProfile = student._id.toString();
         }
 
         return next();
 
     } catch (error) {
-        if (error.name === 'JsonWebTokenError' ||
-            error.name === 'TokenExpiredError') {
+        if (
+            error.name === 'JsonWebTokenError' ||
+            error.name === 'TokenExpiredError'
+        ) {
             return res.status(401).json({
                 message: 'Invalid or expired token.'
             });

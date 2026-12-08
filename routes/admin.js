@@ -1,11 +1,15 @@
+
 const express = require('express');
 const router = express.Router();
-const adminController = require('../controllers/adminController'); 
+
+const adminController = require('../controllers/adminController');
+const { protect, restrictTo } = require('../middleware/auth');
 
 
-router.post('/register', adminController.registerAdmin);
+// Admin login - public
 router.post('/login', adminController.loginAdmin);
 
+// Test route
 router.get('/test', (req, res) => {
     res.send('Admin route is working!');
 });

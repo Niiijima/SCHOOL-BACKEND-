@@ -1,3 +1,4 @@
+
 const mongoose = require('mongoose');
 
 const adminSchema = new mongoose.Schema({
@@ -23,6 +24,11 @@ const adminSchema = new mongoose.Schema({
         type: String,
         default: 'admin',
         enum: ['admin']
+    },
+    branch: {
+        type: String,
+        required: true,
+        enum: ['branch1', 'branch2']
     },
     isActive: {
         type: Boolean,

@@ -1,12 +1,24 @@
+
 const express = require('express');
 const router = express.Router();
+
 const teacherController = require('../controllers/teacherController');
-const { restrictTo } = require('../middleware/auth'); 
+const { protect, restrictTo } = require('../middleware/auth');
 
-router.post('/create', teacherController.createTeacher);   // ← Removed restrictTo for testing
+// Only authenticated admins can create teacher accounts.
+router.post(
+    '/create',
+    protect,
+    restrictTo('admin'),
+    teacherController.createTeacher
+);
 
-router.get('/test', (req, res) => {
-    res.send('Teacher route is working!');
-});
+// Only authenticated admins can view teachers in their branch.
+router.get(
+    '/',
+    protect,
+    restrictTo('admin'),
+    teacherController.getAllTeachers
+);
 
 module.exports = router;

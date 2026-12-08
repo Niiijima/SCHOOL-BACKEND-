@@ -18,6 +18,20 @@ const { getCurrentAcademicYear } = require('../utils/academicYear');
 // ======================================================
 // HELPERS
 // ======================================================
+const VALID_BRANCHES = ['branch1', 'branch2'];
+
+const getRequestBranch = (req, res) => {
+    const branch = req.user?.branch;
+
+    if (!VALID_BRANCHES.includes(branch)) {
+        res.status(403).json({
+            message: 'Your account does not have a valid branch assigned.',
+        });
+        return null;
+    }
+
+    return branch;
+};
 
 const getWAECGrade = (avg) => {
     if (avg >= 75) return { annualGrade: 'A1', annualRemark: 'Excellent' };
@@ -101,10 +115,11 @@ const getStudentSection = (student) => {
     return null;
 };
 
-const getClassSize = async (student) => {
+const getClassSize = async (student, branch) => {
     if (!student?.currentClass) return null;
 
     const query = {
+        branch,
         currentClass: student.currentClass,
         status: 'active',
     };
@@ -179,8 +194,12 @@ const calculateCompletedResult = (studentSection, values) => {
 // GET STUDENTS BY SUBJECT
 // ======================================================
 
+
 exports.getStudentsBySubject = async (req, res) => {
     try {
+        const branch = getRequestBranch(req, res);
+        if (!branch) return;
+
         const { subjectId } = req.params;
 
         if (!mongoose.Types.ObjectId.isValid(subjectId)) {
@@ -189,9 +208,12 @@ exports.getStudentsBySubject = async (req, res) => {
             });
         }
 
-        const subjectData = await Subject.findById(subjectId).populate(
+        const subjectData = await Subject.findOne({
+            _id: subjectId,
+            branch,
+        }).populate(
             'enrolledStudents',
-            'name firstName surname email admissionNumber currentClass department'
+            'name firstName surname email admissionNumber currentClass department branch'
         );
 
         if (!subjectData) {
@@ -211,6 +233,7 @@ exports.getStudentsBySubject = async (req, res) => {
         ).filter(
             (student) =>
                 student &&
+                student.branch === branch &&
                 !excludedIds.has(student._id.toString())
         );
 
@@ -231,12 +254,18 @@ exports.getStudentsBySubject = async (req, res) => {
     }
 };
 
+
 // ======================================================
 // SUBMIT INDIVIDUAL STUDENT SCORES — LEGACY ROUTE
 // ======================================================
 
+
 exports.submitStudentScores = async (req, res) => {
     try {
+        // 1. Validate the user's branch
+        const branch = getRequestBranch(req, res);
+        if (!branch) return;
+
         let {
             student,
             subject,
@@ -254,12 +283,17 @@ exports.submitStudentScores = async (req, res) => {
             noInClass,
         } = req.body;
 
+        // 2. Get academic year for this branch
         if (!academicYear) {
-            academicYear = await getCurrentAcademicYear();
+            academicYear = await getCurrentAcademicYear(branch);
         }
 
+        // 3. Find student by admission number
         if (!student && admissionNumber) {
-            const studentDoc = await Student.findOne({ admissionNumber });
+            const studentDoc = await Student.findOne({
+                admissionNumber,
+                branch,
+            });
 
             if (!studentDoc) {
                 return res.status(404).json({
@@ -270,8 +304,10 @@ exports.submitStudentScores = async (req, res) => {
             student = studentDoc._id;
         }
 
+        // 4. Find student by name
         if (!student && studentName) {
             const studentDoc = await Student.findOne({
+                branch,
                 $or: [
                     { name: { $regex: studentName, $options: 'i' } },
                     { firstName: { $regex: studentName, $options: 'i' } },
@@ -288,9 +324,11 @@ exports.submitStudentScores = async (req, res) => {
             student = studentDoc._id;
         }
 
+        // 5. Find subject by subject code
         if (!subject && subjectCode) {
             const subjectDoc = await Subject.findOne({
                 subjectCode: String(subjectCode).toUpperCase(),
+                branch,
             });
 
             if (!subjectDoc) {
@@ -302,9 +340,11 @@ exports.submitStudentScores = async (req, res) => {
             subject = subjectDoc._id;
         }
 
+        // 6. Find subject by subject name
         if (!subject && subjectName) {
             const subjectDoc = await Subject.findOne({
                 subjectName: { $regex: subjectName, $options: 'i' },
+                branch,
             });
 
             if (!subjectDoc) {
@@ -316,6 +356,7 @@ exports.submitStudentScores = async (req, res) => {
             subject = subjectDoc._id;
         }
 
+        // 7. Validate student and subject
         if (!student || !subject) {
             return res.status(400).json({
                 message: 'Please provide a student and subject.',
@@ -337,17 +378,30 @@ exports.submitStudentScores = async (req, res) => {
             });
         }
 
-        const studentDetails = await Student.findById(student);
-        const subjectDetails = await Subject.findById(subject);
+        // 8. Verify both records belong to this branch
+        const studentDetails = await Student.findOne({
+            _id: student,
+            branch,
+        });
+
+        const subjectDetails = await Subject.findOne({
+            _id: subject,
+            branch,
+        });
 
         if (!studentDetails) {
-            return res.status(404).json({ message: 'Student not found.' });
+            return res.status(404).json({
+                message: 'Student not found in your branch.',
+            });
         }
 
         if (!subjectDetails) {
-            return res.status(404).json({ message: 'Subject not found.' });
+            return res.status(404).json({
+                message: 'Subject not found in your branch.',
+            });
         }
 
+        // 9. Validate student's class
         const studentSection = getStudentSection(studentDetails);
 
         if (!studentSection) {
@@ -356,6 +410,7 @@ exports.submitStudentScores = async (req, res) => {
             });
         }
 
+        // 10. Check subject eligibility
         if (isStudentExcludedFromSubject(subjectDetails, studentDetails)) {
             return res.status(403).json({
                 message: 'This student is excluded from this subject.',
@@ -369,7 +424,9 @@ exports.submitStudentScores = async (req, res) => {
             });
         }
 
+        // 11. Check term lock for this branch
         const termConfig = await TermStatus.findOne({
+            branch,
             academicYear,
             currentTerm: term,
         });
@@ -380,7 +437,7 @@ exports.submitStudentScores = async (req, res) => {
             });
         }
 
-        // This route preserves the old score format.
+        // 12. Preserve existing score validation
         const oldFields = {
             test1: validateScore(test1, 10),
             test2: validateScore(test2, 10),
@@ -397,13 +454,16 @@ exports.submitStudentScores = async (req, res) => {
             }
         }
 
+        // 13. Find existing grade within this branch
         const existing = await Grade.findOne({
+            branch,
             student,
             subject,
             term,
             academicYear,
         });
 
+        // 14. Prepare score updates
         const updates = {};
 
         for (const field of Object.keys(oldFields)) {
@@ -421,8 +481,7 @@ exports.submitStudentScores = async (req, res) => {
             ...updates,
         };
 
-        // Legacy CA data is retained and is not silently converted
-        // into the new CA structure.
+        // 15. Preserve existing result calculation
         const newStructureComplete =
             ['test1', 'test2', 'notes', 'oral'].every((field) =>
                 hasScore(merged[field])
@@ -438,8 +497,15 @@ exports.submitStudentScores = async (req, res) => {
                 remark: null,
             };
 
+        // 16. Save grade with branch isolation
         const savedGrade = await Grade.findOneAndUpdate(
-            { student, subject, term, academicYear },
+            {
+                branch,
+                student,
+                subject,
+                term,
+                academicYear,
+            },
             {
                 $set: {
                     ...updates,
@@ -450,6 +516,7 @@ exports.submitStudentScores = async (req, res) => {
                     gradedBy: req.user?.id,
                 },
                 $setOnInsert: {
+                    branch,
                     student,
                     subject,
                     term,
@@ -467,6 +534,7 @@ exports.submitStudentScores = async (req, res) => {
             message: 'Scores submitted successfully!',
             result: savedGrade,
         });
+
     } catch (error) {
         console.error('Submit Scores Error:', error);
 
@@ -477,12 +545,18 @@ exports.submitStudentScores = async (req, res) => {
     }
 };
 
+
 // ======================================================
 // SUBMIT CA OR EXAM SCORES — NEW ROUTES
 // ======================================================
 
+
 const submitScoreComponent = async (req, res, componentType) => {
     try {
+        // 1. Validate user's branch
+        const branch = getRequestBranch(req, res);
+        if (!branch) return;
+
         const {
             student: studentId,
             term,
@@ -491,6 +565,7 @@ const submitScoreComponent = async (req, res, componentType) => {
             scores,
         } = req.body;
 
+        // 2. Validate student ID
         if (
             !studentId ||
             !mongoose.Types.ObjectId.isValid(studentId)
@@ -500,25 +575,33 @@ const submitScoreComponent = async (req, res, componentType) => {
             });
         }
 
+        // 3. Validate term
         if (!['First Term', 'Second Term', 'Third Term'].includes(term)) {
             return res.status(400).json({
                 message: 'A valid academic term is required.',
             });
         }
 
+        // 4. Validate scores array
         if (!Array.isArray(scores) || scores.length === 0) {
             return res.status(400).json({
                 message: 'Please provide at least one subject score.',
             });
         }
 
-        const year = academicYear || await getCurrentAcademicYear();
+        // 5. Get academic year for this branch
+        const year =
+            academicYear || await getCurrentAcademicYear(branch);
 
-        const student = await Student.findById(studentId);
+        // 6. Find student within this branch
+        const student = await Student.findOne({
+            _id: studentId,
+            branch,
+        });
 
         if (!student) {
             return res.status(404).json({
-                message: 'Student not found.',
+                message: 'Student not found in your branch.',
             });
         }
 
@@ -530,7 +613,9 @@ const submitScoreComponent = async (req, res, componentType) => {
             });
         }
 
+        // 7. Check term lock within this branch
         const termConfig = await TermStatus.findOne({
+            branch,
             academicYear: year,
             currentTerm: term,
         });
@@ -541,6 +626,7 @@ const submitScoreComponent = async (req, res, componentType) => {
             });
         }
 
+        // 8. Validate subject IDs
         const subjectIds = scores.map((item) => item.subject);
 
         if (
@@ -559,8 +645,10 @@ const submitScoreComponent = async (req, res, componentType) => {
             });
         }
 
+        // 9. Find subjects belonging to this branch only
         const subjects = await Subject.find({
             _id: { $in: subjectIds },
+            branch,
         });
 
         const subjectMap = new Map(
@@ -572,10 +660,11 @@ const submitScoreComponent = async (req, res, componentType) => {
 
         if (subjects.length !== subjectIds.length) {
             return res.status(404).json({
-                message: 'One or more subjects could not be found.',
+                message: 'One or more subjects could not be found in your branch.',
             });
         }
 
+        // 10. Determine fields and score limits
         const fields = componentType === 'CA'
             ? ['test1', 'test2', 'notes', 'oral']
             : ['exam'];
@@ -590,9 +679,11 @@ const submitScoreComponent = async (req, res, componentType) => {
 
         const savedGrades = [];
 
+        // 11. Process each subject score
         for (const item of scores) {
             const subject = subjectMap.get(String(item.subject));
 
+            // Check subject eligibility
             if (isStudentExcludedFromSubject(subject, student)) {
                 return res.status(403).json({
                     message: `This student is excluded from ${subject.subjectName}.`,
@@ -608,10 +699,11 @@ const submitScoreComponent = async (req, res, componentType) => {
 
             const updates = {};
 
+            // Validate submitted score fields
             for (const field of fields) {
                 const rawValue = item[field];
 
-                // Blank fields are ignored, not saved as zero.
+                // Blank fields are ignored, not saved as zero
                 if (!hasScore(rawValue)) continue;
 
                 const value = validateScore(rawValue, limits[field]);
@@ -625,11 +717,12 @@ const submitScoreComponent = async (req, res, componentType) => {
                 updates[field] = value;
             }
 
-            // Do not create an empty Grade record for a subject
-            // if every field in this submission is blank.
+            // Do not create an empty Grade record
             if (Object.keys(updates).length === 0) continue;
 
+            // 12. Find existing grade within this branch
             const existing = await Grade.findOne({
+                branch,
                 student: student._id,
                 subject: subject._id,
                 term,
@@ -645,13 +738,16 @@ const submitScoreComponent = async (req, res, componentType) => {
                 ...updates,
             };
 
+            // 13. Preserve existing result calculation
             const calculated = calculateCompletedResult(
                 studentSection,
                 merged
             );
 
+            // 14. Save grade with branch isolation
             const saved = await Grade.findOneAndUpdate(
                 {
+                    branch,
                     student: student._id,
                     subject: subject._id,
                     term,
@@ -667,6 +763,7 @@ const submitScoreComponent = async (req, res, componentType) => {
                         gradedBy: req.user?.id,
                     },
                     $setOnInsert: {
+                        branch,
                         student: student._id,
                         subject: subject._id,
                         term,
@@ -683,6 +780,7 @@ const submitScoreComponent = async (req, res, componentType) => {
             savedGrades.push(saved);
         }
 
+        // 15. Return saved results
         return res.status(200).json({
             message: `${componentType} scores saved successfully.`,
             student: {
@@ -695,6 +793,7 @@ const submitScoreComponent = async (req, res, componentType) => {
             count: savedGrades.length,
             results: savedGrades,
         });
+
     } catch (error) {
         console.error(`Submit ${componentType} Scores Error:`, error);
 
@@ -716,8 +815,13 @@ exports.submitExamScores = (req, res) =>
 // Kept available for existing frontend integrations.
 // ======================================================
 
+
 exports.submitMultipleStudentScores = async (req, res) => {
     try {
+        // 1. Validate user's branch
+        const branch = getRequestBranch(req, res);
+        if (!branch) return;
+
         const {
             student: studentId,
             term,
@@ -726,6 +830,7 @@ exports.submitMultipleStudentScores = async (req, res) => {
             scores,
         } = req.body;
 
+        // 2. Validate student ID
         if (
             !studentId ||
             !mongoose.Types.ObjectId.isValid(studentId)
@@ -735,25 +840,33 @@ exports.submitMultipleStudentScores = async (req, res) => {
             });
         }
 
+        // 3. Validate term
         if (!['First Term', 'Second Term', 'Third Term'].includes(term)) {
             return res.status(400).json({
                 message: 'A valid academic term is required.',
             });
         }
 
+        // 4. Validate scores array
         if (!Array.isArray(scores) || scores.length === 0) {
             return res.status(400).json({
                 message: 'Please provide at least one subject score.',
             });
         }
 
-        const year = academicYear || await getCurrentAcademicYear();
+        // 5. Get academic year for this branch
+        const year =
+            academicYear || await getCurrentAcademicYear(branch);
 
-        const student = await Student.findById(studentId);
+        // 6. Find student within this branch
+        const student = await Student.findOne({
+            _id: studentId,
+            branch,
+        });
 
         if (!student) {
             return res.status(404).json({
-                message: 'Student not found.',
+                message: 'Student not found in your branch.',
             });
         }
 
@@ -765,7 +878,9 @@ exports.submitMultipleStudentScores = async (req, res) => {
             });
         }
 
+        // 7. Check term lock within this branch
         const termConfig = await TermStatus.findOne({
+            branch,
             academicYear: year,
             currentTerm: term,
         });
@@ -776,6 +891,7 @@ exports.submitMultipleStudentScores = async (req, res) => {
             });
         }
 
+        // 8. Validate subject IDs
         const subjectIds = scores.map((item) => item.subject);
 
         if (
@@ -794,8 +910,10 @@ exports.submitMultipleStudentScores = async (req, res) => {
             });
         }
 
+        // 9. Find subjects within this branch only
         const subjects = await Subject.find({
             _id: { $in: subjectIds },
+            branch,
         });
 
         const subjectMap = new Map(
@@ -807,15 +925,17 @@ exports.submitMultipleStudentScores = async (req, res) => {
 
         if (subjects.length !== subjectIds.length) {
             return res.status(404).json({
-                message: 'One or more selected subjects could not be found.',
+                message: 'One or more selected subjects could not be found in your branch.',
             });
         }
 
         const savedGrades = [];
 
+        // 10. Process each subject
         for (const item of scores) {
             const subject = subjectMap.get(String(item.subject));
 
+            // Check subject eligibility
             if (isStudentExcludedFromSubject(subject, student)) {
                 return res.status(403).json({
                     message: `This student is excluded from ${subject.subjectName}.`,
@@ -829,7 +949,9 @@ exports.submitMultipleStudentScores = async (req, res) => {
                 });
             }
 
+            // 11. Find existing grade within this branch
             const existing = await Grade.findOne({
+                branch,
                 student: student._id,
                 subject: subject._id,
                 term,
@@ -838,7 +960,7 @@ exports.submitMultipleStudentScores = async (req, res) => {
 
             const updates = {};
 
-            // Accept both the new CA fields and legacy fields.
+            // Accept both new CA fields and legacy fields
             const limits = {
                 test1: 10,
                 test2: 20,
@@ -861,8 +983,10 @@ exports.submitMultipleStudentScores = async (req, res) => {
                 updates[field] = value;
             }
 
+            // Do not create empty grade records
             if (Object.keys(updates).length === 0) continue;
 
+            // 12. Preserve existing result calculation
             const merged = {
                 test1: existing?.test1 ?? null,
                 test2: existing?.test2 ?? null,
@@ -877,8 +1001,10 @@ exports.submitMultipleStudentScores = async (req, res) => {
                 merged
             );
 
+            // 13. Save grade with branch isolation
             const saved = await Grade.findOneAndUpdate(
                 {
+                    branch,
                     student: student._id,
                     subject: subject._id,
                     term,
@@ -894,6 +1020,7 @@ exports.submitMultipleStudentScores = async (req, res) => {
                         gradedBy: req.user?.id,
                     },
                     $setOnInsert: {
+                        branch,
                         student: student._id,
                         subject: subject._id,
                         term,
@@ -910,6 +1037,7 @@ exports.submitMultipleStudentScores = async (req, res) => {
             savedGrades.push(saved);
         }
 
+        // 14. Return saved results
         return res.status(200).json({
             message: 'Student subject scores saved successfully.',
             student: {
@@ -922,6 +1050,7 @@ exports.submitMultipleStudentScores = async (req, res) => {
             count: savedGrades.length,
             results: savedGrades,
         });
+
     } catch (error) {
         console.error('Submit Multiple Student Scores Error:', error);
 
@@ -933,79 +1062,170 @@ exports.submitMultipleStudentScores = async (req, res) => {
 };
 
 // ======================================================
-// PUBLISH OR UNPUBLISH A TERM'S RESULTS
+// PUBLISH OR UNPUBLISH A TERM'S RESULTS (whole branch)
 // ======================================================
 
 exports.publishTermResults = async (req, res) => {
-    try {
-        const { academicYear, currentTerm, isPublished } = req.body;
+  try {
+    const branch = getRequestBranch(req, res);
+    if (!branch) return;
 
-        if (
-            !academicYear ||
-            !currentTerm ||
-            typeof isPublished !== 'boolean'
-        ) {
-            return res.status(400).json({
-                message: 'academicYear, currentTerm and isPublished are required.',
-            });
-        }
+    const { academicYear, currentTerm, isPublished } = req.body;
 
-        if (!['First Term', 'Second Term', 'Third Term'].includes(currentTerm)) {
-            return res.status(400).json({
-                message: 'Invalid term supplied.',
-            });
-        }
-
-        const gradeCount = await Grade.countDocuments({
-            academicYear,
-            term: currentTerm,
-        });
-
-        if (isPublished && gradeCount === 0) {
-            return res.status(400).json({
-                message: `There are no submitted grades for ${currentTerm}, ${academicYear}.`,
-            });
-        }
-
-        const updatedStatus = await TermStatus.findOneAndUpdate(
-            { academicYear, currentTerm },
-            {
-                $set: { isPublished },
-                $setOnInsert: {
-                    isLocked: false,
-                    nextTermBegins: '',
-                },
-            },
-            {
-                new: true,
-                upsert: true,
-                runValidators: true,
-                setDefaultsOnInsert: true,
-            }
-        );
-
-        return res.status(200).json({
-            message: `Results for ${currentTerm} have been ${
-                isPublished ? 'PUBLISHED' : 'UNPUBLISHED'
-            }.`,
-            status: updatedStatus,
-        });
-    } catch (error) {
-        console.error('Publish Term Results Error:', error);
-
-        return res.status(500).json({
-            message: 'Failed to update result publication status.',
-            error: error.message,
-        });
+    if (
+      !academicYear ||
+      !currentTerm ||
+      typeof isPublished !== 'boolean'
+    ) {
+      return res.status(400).json({
+        message: 'academicYear, currentTerm and isPublished are required.',
+      });
     }
+
+    if (!['First Term', 'Second Term', 'Third Term'].includes(currentTerm)) {
+      return res.status(400).json({
+        message: 'Invalid term supplied.',
+      });
+    }
+
+    // Grades for this branch + year + term
+    // (also count legacy grades that might not have branch set)
+    const gradeCount = await Grade.countDocuments({
+      academicYear,
+      term: currentTerm,
+      $or: [{ branch }, { branch: { $exists: false } }, { branch: null }],
+    });
+
+    if (isPublished && gradeCount === 0) {
+      return res.status(400).json({
+        message: `There are no submitted grades for ${currentTerm}, ${academicYear} in your branch.`,
+      });
+    }
+
+    const updatedStatus = await TermStatus.findOneAndUpdate(
+      {
+        branch,
+        academicYear,
+        currentTerm,
+      },
+      {
+        $set: {
+          branch,
+          isPublished,
+        },
+        $setOnInsert: {
+          isLocked: false,
+          nextTermBegins: '',
+        },
+      },
+      {
+        returnDocument: 'after',
+        upsert: true,
+        runValidators: true,
+        setDefaultsOnInsert: true,
+      }
+    );
+
+    return res.status(200).json({
+      message: `Results for ${currentTerm} (${academicYear}) have been ${
+        isPublished ? 'PUBLISHED' : 'UNPUBLISHED'
+      } for your school branch.`,
+      status: updatedStatus,
+    });
+  } catch (error) {
+    console.error('Publish Term Results Error:', error);
+    return res.status(500).json({
+      message: 'Failed to update result publication status.',
+      error: error.message,
+    });
+  }
 };
 
+// ======================================================
+// TOGGLE TERM LOCK — GLOBAL FOR THIS BRANCH
+// ======================================================
+
+exports.toggleTermLock = async (req, res) => {
+  try {
+    const branch = getRequestBranch(req, res);
+    if (!branch) return;
+
+    const { academicYear, currentTerm, isLocked, nextTermBegins } = req.body;
+
+    if (
+      !academicYear ||
+      !currentTerm ||
+      typeof isLocked !== 'boolean'
+    ) {
+      return res.status(400).json({
+        message: 'academicYear, currentTerm and isLocked are required.',
+      });
+    }
+
+    if (!['First Term', 'Second Term', 'Third Term'].includes(currentTerm)) {
+      return res.status(400).json({
+        message: 'Invalid term supplied.',
+      });
+    }
+
+    const updatedStatus = await TermStatus.findOneAndUpdate(
+      {
+        branch,
+        academicYear,
+        currentTerm,
+      },
+      {
+        $set: {
+          branch,
+          isLocked,
+          nextTermBegins: nextTermBegins || '',
+        },
+      },
+      {
+        returnDocument: 'after',
+        upsert: true,
+        runValidators: true,
+        setDefaultsOnInsert: true,
+      }
+    );
+
+    let newAcademicYear = null;
+
+    if (currentTerm === 'Third Term' && isLocked === true) {
+      try {
+        const { advanceAcademicYear } = require('../utils/academicYear');
+        if (typeof advanceAcademicYear === 'function') {
+          newAcademicYear = await advanceAcademicYear(academicYear, branch);
+        }
+      } catch (e) {
+        console.warn('advanceAcademicYear skipped:', e.message);
+      }
+    }
+
+    return res.status(200).json({
+      message: `Term ${currentTerm} has been ${
+        isLocked ? 'LOCKED' : 'UNLOCKED'
+      }.`,
+      status: updatedStatus,
+      newAcademicYear,
+    });
+  } catch (error) {
+    console.error('Toggle Term Lock Error:', error);
+    return res.status(500).json({
+      message: 'Server error',
+      error: error.message,
+    });
+  }
+};
 // ======================================================
 // TOGGLE TERM LOCK — GLOBAL
 // ======================================================
 
 exports.toggleTermLock = async (req, res) => {
     try {
+        const branch = getRequestBranch(req, res);
+        if (!branch) return;
+
         const {
             academicYear,
             currentTerm,
@@ -1030,17 +1250,22 @@ exports.toggleTermLock = async (req, res) => {
         }
 
         const updatedStatus = await TermStatus.findOneAndUpdate(
-            { academicYear, currentTerm },
+            { branch, academicYear, currentTerm },
             {
                 $set: {
                     isLocked,
                     nextTermBegins: nextTermBegins || '',
+                },
+                $setOnInsert: {
+                    branch,
+                    isPublished: false,
                 },
             },
             {
                 new: true,
                 upsert: true,
                 runValidators: true,
+                setDefaultsOnInsert: true,
             }
         );
 
@@ -1049,7 +1274,7 @@ exports.toggleTermLock = async (req, res) => {
         if (currentTerm === 'Third Term' && isLocked === true) {
             const { advanceAcademicYear } = require('../utils/academicYear');
 
-            newAcademicYear = await advanceAcademicYear(academicYear);
+            newAcademicYear = await advanceAcademicYear(academicYear, branch);
         }
 
         return res.status(200).json({
@@ -1075,6 +1300,9 @@ exports.toggleTermLock = async (req, res) => {
 
 exports.setStudentResultLock = async (req, res) => {
     try {
+        const branch = getRequestBranch(req, res);
+        if (!branch) return;
+
         const {
             studentId,
             academicYear,
@@ -1100,7 +1328,10 @@ exports.setStudentResultLock = async (req, res) => {
             });
         }
 
-        const student = await Student.findById(studentId);
+        const student = await Student.findOne({
+            _id: studentId,
+            branch,
+        });
 
         if (!student) {
             return res.status(404).json({
@@ -1109,18 +1340,22 @@ exports.setStudentResultLock = async (req, res) => {
         }
 
         const lock = await ResultLock.findOneAndUpdate(
-            { student: studentId, academicYear, term },
+            { branch, student: studentId, academicYear, term },
             {
                 $set: {
                     isLocked,
                     reason: reason || '',
                     lockedBy: req.user?.id,
                 },
+                $setOnInsert: {
+                    branch,
+                },
             },
             {
                 new: true,
                 upsert: true,
                 runValidators: true,
+                setDefaultsOnInsert: true,
             }
         );
 
@@ -1142,9 +1377,12 @@ exports.setStudentResultLock = async (req, res) => {
 
 exports.getStudentResultLocks = async (req, res) => {
     try {
+        const branch = getRequestBranch(req, res);
+        if (!branch) return;
+
         const { studentId, academicYear } = req.query;
 
-        const filter = {};
+        const filter = { branch };
 
         if (studentId) filter.student = studentId;
 
@@ -1177,6 +1415,9 @@ exports.getStudentResultLocks = async (req, res) => {
 
 exports.getStudentAcademicProfile = async (req, res) => {
     try {
+        const branch = getRequestBranch(req, res);
+        if (!branch) return;
+
         let studentId = req.params.studentId;
 
         const isStudent = req.user?.role === 'student';
@@ -1203,7 +1444,7 @@ exports.getStudentAcademicProfile = async (req, res) => {
         }
 
         const academicYear =
-            req.query.academicYear || await getCurrentAcademicYear();
+            req.query.academicYear || await getCurrentAcademicYear(branch);
 
         if (!academicYear) {
             return res.status(400).json({
@@ -1211,7 +1452,10 @@ exports.getStudentAcademicProfile = async (req, res) => {
             });
         }
 
-        const student = await Student.findById(studentId);
+        const student = await Student.findOne({
+            _id: studentId,
+            branch,
+        });
 
         if (!student) {
             return res.status(404).json({
@@ -1220,11 +1464,12 @@ exports.getStudentAcademicProfile = async (req, res) => {
         }
 
         let rawGrades = await Grade.find({
+            branch,
             student: studentId,
             academicYear,
         }).populate(
             'subject',
-            'subjectName subjectCode section classAssignments'
+            'subjectName subjectCode section classAssignments branch'
         );
 
         if (!rawGrades.length) {
@@ -1236,6 +1481,7 @@ exports.getStudentAcademicProfile = async (req, res) => {
         // Students only see published terms.
         if (isStudent) {
             const publishedStatuses = await TermStatus.find({
+                branch,
                 academicYear,
                 isPublished: true,
             }).select('currentTerm');
@@ -1256,6 +1502,7 @@ exports.getStudentAcademicProfile = async (req, res) => {
 
             // Individual student result locks.
             const lockFilter = {
+                branch,
                 student: studentId,
                 academicYear,
                 isLocked: true,
@@ -1297,7 +1544,7 @@ exports.getStudentAcademicProfile = async (req, res) => {
         const subjectsMap = {};
 
         rawGrades.forEach((grade) => {
-            if (!grade.subject) return;
+            if (!grade.subject || grade.subject.branch !== branch) return;
 
             const subjectId = grade.subject._id.toString();
 
@@ -1490,7 +1737,7 @@ exports.getStudentAcademicProfile = async (req, res) => {
             student.name ||
             `${student.firstName || ''} ${student.surname || ''}`.trim();
 
-        let classSize = await getClassSize(student);
+        let classSize = await getClassSize(student, branch);
 
         if (!classSize) {
             const gradeWithManual = rawGrades.find(
@@ -1548,23 +1795,306 @@ exports.getStudentAcademicProfile = async (req, res) => {
         });
     }
 };
-
 // ======================================================
 // CLASS PERFORMANCE
 // ======================================================
 
+
+
+
 exports.getClassPerformanceMetrics = async (req, res) => {
     try {
-        return res.status(200).json({
-            message: 'Class Performance Metrics endpoint working',
+        // 1. Validate administrator's branch
+        const branch = getRequestBranch(req, res);
+        if (!branch) return;
+
+        // 2. Read dashboard filters
+        const {
+            academicYear,
+            term,
+            department,
+            subjectId,
+            className,
+        } = req.query;
+
+        // 3. Validate subject ID
+        if (subjectId && !mongoose.Types.ObjectId.isValid(subjectId)) {
+            return res.status(400).json({
+                message: 'Invalid subject ID.',
+            });
+        }
+
+        // 4. Validate term
+        const validTerms = [
+            'First Term',
+            'Second Term',
+            'Third Term',
+        ];
+
+        if (term && !validTerms.includes(term)) {
+            return res.status(400).json({
+                message: 'Invalid term selected.',
+            });
+        }
+
+        // 5. Validate class
+        const validClasses = [
+            'JSS1', 'JSS2', 'JSS3',
+            'SS1', 'SS2', 'SS3',
+        ];
+
+        if (className && !validClasses.includes(className)) {
+            return res.status(400).json({
+                message: 'Invalid class selected.',
+            });
+        }
+
+        // 6. Get academic year
+        const selectedAcademicYear =
+            academicYear || await getCurrentAcademicYear(branch);
+
+        if (!selectedAcademicYear) {
+            return res.status(400).json({
+                message: 'Academic year could not be determined.',
+            });
+        }
+
+        // 7. Build branch-restricted grade query
+        const query = {
+            branch,
+            academicYear: selectedAcademicYear,
+        };
+
+        if (term) query.term = term;
+        if (subjectId) query.subject = subjectId;
+
+        // 8. Retrieve grades and related records
+        const grades = await Grade.find(query)
+            .populate(
+                'student',
+                'firstName surname name currentClass department branch'
+            )
+            .populate(
+                'subject',
+                'subjectName subjectCode section branch'
+            );
+
+        // 9. Retrieve students in this branch and selected class
+        const studentQuery = { branch };
+
+        if (className) studentQuery.currentClass = className;
+
+        if (department) {
+            studentQuery.department = new RegExp(
+                `^${department.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
+                'i'
+            );
+        }
+
+        const branchStudents = await Student.find(studentQuery)
+            .select('currentClass department branch');
+
+        // 10. Initialize selected classes
+        const classMap = new Map();
+
+        branchStudents.forEach((student) => {
+            const currentClass = student.currentClass || 'Unassigned';
+
+            if (!classMap.has(currentClass)) {
+                classMap.set(currentClass, {
+                    className: currentClass,
+                    totalScores: 0,
+                    totalAssessments: 0,
+                    passed: 0,
+                    failed: 0,
+                    incomplete: 0,
+                    students: new Set(),
+                    gradeDistribution: {},
+                    subjects: new Map(),
+                });
+            }
         });
+
+        // 11. Apply branch, class and department filters
+        const filteredGrades = grades.filter((record) => {
+            const student = record.student;
+            const subject = record.subject;
+
+            if (!student || !subject) return false;
+
+            if (
+                student.branch !== branch ||
+                subject.branch !== branch
+            ) {
+                return false;
+            }
+
+            if (className && student.currentClass !== className) {
+                return false;
+            }
+
+            if (
+                department &&
+                student.department?.toLowerCase() !== department.toLowerCase()
+            ) {
+                return false;
+            }
+
+            return true;
+        });
+
+        // 12. Group grades by class
+        filteredGrades.forEach((record) => {
+            const currentClass = record.student.currentClass || 'Unassigned';
+
+            if (!classMap.has(currentClass)) {
+                classMap.set(currentClass, {
+                    className: currentClass,
+                    totalScores: 0,
+                    totalAssessments: 0,
+                    passed: 0,
+                    failed: 0,
+                    incomplete: 0,
+                    students: new Set(),
+                    gradeDistribution: {},
+                    subjects: new Map(),
+                });
+            }
+
+            const classData = classMap.get(currentClass);
+
+            // Incomplete results do not count as passes or failures
+            if (
+                typeof record.totalScore !== 'number' ||
+                !Number.isFinite(record.totalScore)
+            ) {
+                classData.incomplete += 1;
+                return;
+            }
+
+            classData.students.add(record.student._id.toString());
+
+            classData.totalScores += record.totalScore;
+            classData.totalAssessments += 1;
+
+            // 40% is the school's pass mark
+            if (record.totalScore >= 40) {
+                classData.passed += 1;
+            } else {
+                classData.failed += 1;
+            }
+
+            const grade = record.grade || 'Not assigned';
+
+            classData.gradeDistribution[grade] =
+                (classData.gradeDistribution[grade] || 0) + 1;
+
+            const currentSubjectId = record.subject._id.toString();
+
+            if (!classData.subjects.has(currentSubjectId)) {
+                classData.subjects.set(currentSubjectId, {
+                    subjectId: currentSubjectId,
+                    subjectName: record.subject.subjectName,
+                    subjectCode: record.subject.subjectCode,
+                    totalScore: 0,
+                    assessments: 0,
+                    passed: 0,
+                    failed: 0,
+                });
+            }
+
+            const subjectData = classData.subjects.get(currentSubjectId);
+
+            subjectData.totalScore += record.totalScore;
+            subjectData.assessments += 1;
+
+            if (record.totalScore >= 40) {
+                subjectData.passed += 1;
+            } else {
+                subjectData.failed += 1;
+            }
+        });
+
+        // 13. Calculate final metrics
+        const classPerformance = Array.from(classMap.values())
+            .map((classData) => {
+                const total = classData.totalAssessments;
+
+                const classAverage = total
+                    ? Number((classData.totalScores / total).toFixed(2))
+                    : 0;
+
+                const passRate = total
+                    ? Number(((classData.passed / total) * 100).toFixed(2))
+                    : 0;
+
+                const subjectPerformance = Array.from(
+                    classData.subjects.values()
+                )
+                    .map((subject) => ({
+                        subjectId: subject.subjectId,
+                        subjectName: subject.subjectName,
+                        subjectCode: subject.subjectCode,
+                        assessments: subject.assessments,
+                        average: Number(
+                            (subject.totalScore / subject.assessments).toFixed(2)
+                        ),
+                        passed: subject.passed,
+                        failed: subject.failed,
+                        passRate: Number(
+                            ((subject.passed / subject.assessments) * 100).toFixed(2)
+                        ),
+                    }))
+                    .sort((a, b) =>
+                        a.subjectName.localeCompare(b.subjectName)
+                    );
+
+                return {
+                    className: classData.className,
+                    metrics: {
+                        classAverage,
+                        passRate,
+                        studentsAssessed: classData.students.size,
+                        totalAssessments: total,
+                        passed: classData.passed,
+                        failed: classData.failed,
+                        incomplete: classData.incomplete,
+                    },
+                    gradeDistribution: classData.gradeDistribution,
+                    subjectPerformance,
+                };
+            })
+            .sort((a, b) =>
+                a.className.localeCompare(b.className)
+            );
+
+        // 14. Return class performance
+        return res.status(200).json({
+            message: 'Class performance metrics retrieved successfully.',
+            filters: {
+                branch,
+                academicYear: selectedAcademicYear,
+                term: term || 'All Terms',
+                department: department || 'All Departments',
+                className: className || 'All Classes',
+                subjectId: subjectId || 'All Subjects',
+                passMark: 40,
+            },
+            totalClasses: classPerformance.length,
+            classPerformance,
+        });
+
     } catch (error) {
+        console.error('Get Class Performance Metrics Error:', error);
+
         return res.status(500).json({
-            message: 'Server error',
+            message: 'Failed to retrieve class performance metrics.',
             error: error.message,
         });
     }
 };
+
+
 
 // ======================================================
 // GET ALL GRADES — ADMIN AND TEACHER
@@ -1572,7 +2102,10 @@ exports.getClassPerformanceMetrics = async (req, res) => {
 
 exports.getAllGrades = async (req, res) => {
     try {
-        const grades = await Grade.find()
+        const branch = getRequestBranch(req, res);
+        if (!branch) return;
+
+        const grades = await Grade.find({ branch })
             .populate(
                 'student',
                 'firstName surname name admissionNumber currentClass department'
@@ -1600,11 +2133,13 @@ exports.getAllGrades = async (req, res) => {
 // ======================================================
 // GET TERM STATUSES — ADMIN ONLY
 // ======================================================
-
 exports.getTermStatuses = async (req, res) => {
     try {
+        const branch = getRequestBranch(req, res);
+        if (!branch) return;
+
         const academicYear =
-            req.query.academicYear || await getCurrentAcademicYear();
+            req.query.academicYear || await getCurrentAcademicYear(branch);
 
         if (!academicYear) {
             return res.status(400).json({
@@ -1614,6 +2149,7 @@ exports.getTermStatuses = async (req, res) => {
 
         const statuses = await TermStatus.find({
             academicYear,
+            branch,
         }).sort({
             currentTerm: 1,
         });
@@ -1631,5 +2167,4 @@ exports.getTermStatuses = async (req, res) => {
         });
     }
 };
-
 console.log('Grade Controller Loaded Successfully');
